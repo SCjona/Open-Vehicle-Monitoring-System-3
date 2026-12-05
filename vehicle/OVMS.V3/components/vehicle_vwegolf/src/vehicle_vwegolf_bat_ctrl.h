@@ -27,18 +27,24 @@
 #define __VEHICLE_VWEGOLF_BAT_CTRL_H__
 
 #include "can.h"
+#include "ovms_metrics.h"
 #include "egolf/battery_control.h"  // BatteryControl (LSG 0x25) BAP command + status codec
+#include "egolf/nm.h"               // NM wake frame (OCU layout, spare node)
 
-// Climate uses a dedicated, non-colliding CAN-NM wake from a SPARE (unused) node id
-// instead of impersonating the real OCU. On a car with a live OCU, sending the OCU's
-// node-0x67 NM frame and/or its 0x5A7 heartbeat collides with it (same id, different data)
-// and left OCU DTCs U001100/U120100 in this car's fault memory; this climate path does
-// neither. Once the battery-control unit (BCU) accepts the BAP climate command it and the
-// comfort/EV cluster sustain their own NM, so the wake is only held as a short bridge and
-// then released.
+// The battery-control commands wake the comfort bus with an NM frame from a SPARE (unused) node id
+// instead of impersonating the real OCU. On a car with a live OCU, sending the OCU's node-0x67 NM
+// frame (same id, different data) left DTCs U001100/U120100 in one developer's car; this path never
+// does. The frame uses the OCU's layout and its wake reason for the command (egolf/nm.h). Once the
+// battery-control unit (BCU) has answered, the car keeps the bus up itself (the gateway alone holds it
+// ~15 s after an active wake), so the wake is only held as a short bridge and then released.
 #define VWEGOLF_NM_WAKE_NODE       0x7D  // spare node id (verified unused in captures)
 #define VWEGOLF_BATCTRL_WAKE_SECS  20    // max seconds to sustain the NM-wake bridge
 #define VWEGOLF_BATCTRL_RETRY_SECS 2     // backstop: re-send a step only if its reply is lost this long
+// The profile-array replies are slow: the arm write's ack (49 59 bx) took up to 1.35 s on-car,
+// and the 119-byte profile 0 read reply (17 segments at ~50 ms, interleaved with other BCU arrays)
+// took 1.85 s. The 1 Hz backstop counts whole ticks, so a 2 s wait can fire
+// after only ~1 s and re-send under a reply still arriving. Wait longer for these two (effective 2-3 s).
+#define VWEGOLF_BATCTRL_ARRAY_REPLY_SECS 3
 // Lost-reply backstop toggle. 1 = re-send the current step if its reply is lost (robust: replies and
 // frames can be dropped on the comfort bus). 0 = single-shot (send each step once, never re-send),
 // which distinguishes a slow BCU from a bus-swallowed frame.
@@ -52,9 +58,9 @@
 // time (each is a separate arm+trigger), but this controller serializes the command SEQUENCES (one
 // arm+trigger in flight at a time; see BcOp) — they differ only in the arm's op bits and the
 // confirm. Owns ALL of that state so vehicle_vwegolf.cpp stays free of BCU logic — it
-// only forwards a per-second tick and two RX frames. Independent of the OCU 0x5A7 heartbeat
-// that vehicle_vwegolf.cpp uses for the body commands (mirror/lock/horn): this rides its own
-// spare-node NM wake and never touches m_ocu_active.
+// only forwards a per-second tick and two RX frames. Independent of the `wakeup` session and its
+// 0x5A7 frame that vehicle_vwegolf.cpp uses for the body commands (mirror/lock/horn): this rides
+// its own spare-node NM wake and never touches that session.
 //
 // EVENT-DRIVEN: the command is a small state machine advanced by the BCU's own BAP replies
 // on 0x17332510, NOT by blind per-tick re-sending. Command() arms the wake bridge and
@@ -82,10 +88,26 @@ class VWeGolfBatteryControl {
     // bus = the KCAN / comfort bus (can3) the BCU lives on. Must outlive this object.
     void SetBus(canbus* bus) { m_bus = bus; }
 
+    // Register the metrics fed by the BCU's passive status broadcasts (PlugState 0x10, ChargeState
+    // 0x11, ClimateState 0x12). Call once from the vehicle constructor.
+    void InitStatusMetrics();
+
     // Entry points — each arms the wake bridge and kicks the first wake, then returns immediately
     // (true = request accepted); the sequence runs event-driven as the BCU responds. Only ONE command
-    // runs at a time (see BcOp); on the car climate and charge can be active simultaneously.
-    bool Climate(bool enable);             // remote pre-heat / pre-cool  (on-car validated)
+    // runs at a time (see BcOp): a new one is refused (false, with a notification) while another is
+    // still in flight, like the OCU's work queue. On the car climate and charge can be active together.
+    bool Climate(bool enable);             // remote pre-heat / pre-cool  (on-car validated). Cabin only:
+                                           // the arm clears the window heater bits, as the OCU does.
+    // Window heating, the OCU's separate StartWindowHeating sequence: profile 0 armed op 0x04 / op2 =
+    // `windows` (PO2_WINDOW_HEATER_FRONT / _REAR mask, no climate bit), then the same 29 58 trigger.
+    // Both windows = the OCU's own arm [WIRE: rear powered, windscreen dropped above 4 °C,
+    // runs alongside cabin climate]. One window = TEST: the OCU never arms just one, so whether the BCU
+    // starts only that heater, and whether OFF stops only that one (the BCU has a single seat/window
+    // heater state), is unknown.
+    bool WindowHeat(bool enable, uint8_t windows);
+    // Seat heating, TEST: same sequence with the seat bits PO_SEAT_* (seats = PO_SEAT_FL / FR mask) and
+    // no window bits. The OCU never sets seat bits, so whether the BCU honours them is unknown.
+    bool SeatHeat(bool enable, uint8_t seats);
     bool Charge(bool enable);              // remote charge start / stop  (on-car validated on a 2020 e-Golf.
                                            // The immediate charge trigger has no factory reference — the
                                            // car's own UI only edits timers. Gated no-arm->no-trigger like
@@ -113,8 +135,8 @@ class VWeGolfBatteryControl {
     // One profile-field edit for SetProfile(): a bitmask of the fields to change plus their new values.
     // The RMW reads the whole record back and overwrites ONLY the flagged fields, so every unmodeled
     // byte and the name are preserved verbatim. Which fields apply is per-profile and enforced by the
-    // CLI (profile 0 = current/minSoC/temp; charge locations 1-3 = flags/current/targetSoC); this struct
-    // itself just carries whatever the caller flagged.
+    // CLI (profile 0 = current/minSoC/temp; charge locations 1-3 = flags/current/targetSoC; seats =
+    // `xvg seatheat clear` only); this struct itself just carries whatever the caller flagged.
     struct ProfileEdit {
         enum Field : uint8_t {
             F_CURRENT = 0x01,  // maxCurrent (amps; hard-clamped <= 0x20 on write)
@@ -122,7 +144,7 @@ class VWeGolfBatteryControl {
             F_TGTSOC  = 0x04,  // targetChargeLevel % (charge locations only)
             F_TEMP    = 0x08,  // temperatureRaw     (profile 0 "Optionen" only)
             F_OP      = 0x10,  // operation charge/climate bits (charge locations only)
-            F_FRONT_WINDOW = 0x20,  // operation2 front window heater bit (profile 0 "Optionen" only)
+            F_SEATS   = 0x20,  // operation seat-heater bits PO_SEAT_* (profile 0, `xvg seatheat clear`)
         };
         uint8_t fields = 0;               // OR of Field bits actually being written
         uint8_t maxCurrent = 0;
@@ -130,7 +152,7 @@ class VWeGolfBatteryControl {
         uint8_t targetChargeLevel = 0;
         uint8_t temperatureRaw = 0;
         uint8_t operation = 0;            // desired PO_CHARGING/PO_CLIMATE bits (with F_OP)
-        bool heatedFrontWindow = false;   // desired heated front window state (with F_FRONT_WINDOW)
+        uint8_t seatHeaters = 0;          // desired PO_SEAT_* bits (with F_SEATS); 0 = all seats off
     };
 
     // Write one or more fields of charge profile `pos` (0 = global "Optionen", 1.. = charge locations)
@@ -171,6 +193,8 @@ class VWeGolfBatteryControl {
     // Whether the TimerState enable mask was actually read this command. If false, enabledMask is the
     // reset default (0) and must NOT be shown as "all disabled" — the enable state is simply unknown.
     bool TimerMaskSeen() const { return m_timer_mask_seen; }
+    // TimerState byte 1 (expired-timer mask, bit i = timer i+1), as last cached with the enable mask.
+    uint8_t TimerExpiredMask() const { return m_timer_expired; }
 
     // Per-second tick, forwarded from OvmsVehicleVWeGolf::Ticker1. Holds the NM-wake bridge
     // and backstops lost replies. bus_alive = KCAN has had live traffic within the timeout.
@@ -179,12 +203,17 @@ class VWeGolfBatteryControl {
     // Feed the BatteryControl BAP status frame (0x17332510) — this DRIVES the state machine
     // (channel open, profile read + arm, command confirmation, HVAC state).
     void IncomingBapStatus(const CAN_frame_t* p_frame);
+    // The same BCU status frame heard on FCAN (can2, listen-only) while KCAN sleeps, e.g. during AC
+    // charging. PASSIVE only: status metrics and the timer cache, never the command state machine. Uses
+    // its own reassembler (both buses carry the BCU while KCAN is awake; sharing one would mix them).
+    void IncomingFcanBapStatus(const CAN_frame_t* p_frame);
     // Feed the clima ECU status frame (0x5EA) — the HVAC conditioning bit.
     void IncomingClimaEcuStatus(const CAN_frame_t* p_frame);
 
     // Abort an in-flight climate wake (e.g. `xvg offline`): release the NM bridge.
     void Abort() { m_phase = CP_IDLE; m_wake_hold = 0; }
 
+    // True while a command holds its NM wake (the vehicle's `wakeup` session then sends no NM of its own).
     bool WakeActive() const { return m_wake_hold > 0; }
 
  private:
@@ -201,11 +230,33 @@ class VWeGolfBatteryControl {
         BC_TIMER_LIST,    // read-only: collect the 4 departure timers + enable mask; NO write
         BC_TIMER_SET,     // write one timer record (29 5x on 0x17332501) + RMW-enable it; confirm on echo
         BC_TIMER_ENABLE,  // RMW the TimerState enable mask only (enable/disable a slot); confirm on echo
+        BC_WINDOW_HEAT,   // arm op 0x04 / op2 windows (m_param) -> trigger start/stop; confirm 49 58 (no hvac)
+        BC_SEAT_HEAT,     // arm op 0x04 | seats (m_param) / op2 0 -> trigger start/stop; confirm 49 58
     };
 
     // Shared entry: reset command state, select the op, kick the wake. enable = on/off for
-    // climate/charge (ignored/true for set-current); param = clamped amps for BC_SET_CURRENT.
+    // climate/charge/heat (ignored/true for set-current); param = clamped amps for BC_SET_CURRENT, the
+    // PO_SEAT_* mask for BC_SEAT_HEAT.
     bool Begin(BcOp op, bool enable, uint16_t param);
+    // Name of the in-flight op, for log lines and notifications.
+    const char* OpName() const;
+    // A command is in flight (past CP_DONE it is only releasing the NM bridge, so a new one may start).
+    bool Busy() const { return m_phase != CP_IDLE && m_phase != CP_DONE; }
+    // Refuse a remote command (climate / charge / heat) while another is in flight: log + notify.
+    bool RefuseBusy(const char* what, const char* channel);
+    // Ops that arm profile 0 and fire the OperationMode trigger. Climate and charge are confirmed by the
+    // 49 58 echo; seat / window heating by the ClimateState heater state (see HeatConfirmMaybe).
+    bool isTriggerOp() const {
+        return m_op == BC_CLIMATE || m_op == BC_CHARGE || m_op == BC_WINDOW_HEAT || m_op == BC_SEAT_HEAT;
+    }
+    bool isHeatOp() const { return m_op == BC_WINDOW_HEAT || m_op == BC_SEAT_HEAT; }
+    // Seat / window heating: the ClimateState heater bits (byte 6) of the heaters the command asks for.
+    uint8_t HeatBits() const;
+    // Seat / window heating in CP_CONFIRM, on each ClimateState: confirm a start once the seat / window
+    // heater state runs with at least one requested heater on, a stop once none of them runs any more.
+    // The 49 58 echo can't confirm these: during climate the BCU answered a windscreen start with 01 at
+    // once although no heater came on. The OCU confirms them from the heater state too.
+    void HeatConfirmMaybe(uint8_t heaterState, uint8_t heaters);
 
     // Command progress. The BCU's replies advance it; Ticker1 only holds the wake + backstops.
     enum ClimatePhase : uint8_t {
@@ -216,15 +267,21 @@ class VWeGolfBatteryControl {
         CP_PROFILE,    // ON: requested the profile array, waiting to read + arm profile 0
         CP_ARM_WAIT,   // arm write sent, waiting for its "49 59 bx" echo BEFORE the trigger — else the
                        // trigger races the (multi-frame) write and runs the STALE profile-0 op
-        CP_CONFIRM,    // trigger sent, waiting for the BCU's "49 58 <flag>" confirmation
+        CP_CONFIRM,    // trigger sent, waiting for the BCU's "49 58 <flag>" confirmation (seat / window
+                       // heating: for the heater state in ClimateState)
         CP_DONE,       // confirmed; NM bridge releasing
     };
 
-    void SendNmWake();
+    void SendNmWake();     // one NM frame with the command's wake request (m_nm)
+    void SendNmRelease();  // the last NM frame: wake request withdrawn
+    static vwegolf_nm::Reason NmReason(BcOp op, bool enable);  // the OCU's wake reason for a command
     bool TxFrame(const uint8_t* frame, uint8_t dlc);  // one BAP frame -> BCU command id (0x17332501)
     bool SendHandshake();   // channel-open GETs "19 42" + "19 41"
     bool SendProfileGet();  // GET ProfilesArray "19 59" (reply drives the arm)
-    bool SendArm();         // RA0 read-modify-write: arm the global profile 0 for climate
+    bool SendArm();         // RA0 read-modify-write: arm the global profile 0 for the in-flight op
+    // Log-only check of a pos-0 record (RA0 / RA6) the BCU reports while a trigger op is in flight,
+    // against what SendArm() wrote. Never gates the trigger: the arm echo itself carries no record.
+    void LogArmedProfile(const bap::Element& el);
     bool SendTrigger(bool on);  // OperationMode immediate "29 58 00 <flag>"
     bool SendProfileSetWrite();  // BC_PROFILE_SET: apply m_prof_edit onto m_prof_base and write it back
 
@@ -239,6 +296,36 @@ class VWeGolfBatteryControl {
     // Timer STATUS/HEARTBEAT handler: drive the in-flight timer command off the (already-updated) cache
     // — write once the enable mask is known, confirm on the 49 53 echo, finish a list. RX task only.
     void HandleTimerStatus(const bap::Element& el);
+    // Ambient BCU broadcasts, from either bus: the timer cache and the status properties below.
+    void HandleAmbientStatus(const bap::Element& el);
+
+    // ---- Passive BCU status: PlugState 0x10 / ChargeState 0x11 / ClimateState 0x12 ----------------
+    // Every status / heartbeat (and the copies inside a GetAll reply) updates the metrics; a change also
+    // logs one line, and an abort transition notifies. RX task only, except ClearStatus (Ticker1).
+    // `kind` = "status" / "hb" / "getall", for the log line.
+    void HandleStatusProperty(uint8_t func, const uint8_t* body, uint16_t len, const char* kind);
+    void HandleClimateState(const uint8_t* body, uint16_t len, const char* kind, bool changed);
+    void HandleChargeState(const uint8_t* body, uint16_t len, const char* kind, bool changed);
+    void HandlePlugState(const uint8_t* body, uint16_t len, const char* kind, bool changed);
+    // Bus asleep: the BCU is silent. Climate metrics read "no data" / off (climate can't run asleep);
+    // plug / charge metrics keep their last values, since charging continues with the bus asleep.
+    void ClearStatus();
+    // Climate / seat + window heating abort notifications are held for kAbortHoldSecs (see HeldAbort).
+    // HoldAbort runs on each ClimateState (RX task): starts, updates or drops the held notification.
+    // SendHeldAbort runs in Ticker1 and sends it once it has been held long enough.
+    struct HeldAbort {
+        uint8_t state = 0xFF;   // abort value held back, 0xFF = none
+        bool stopped = false;   // the session was running ("stopped"), else "not started"
+        uint8_t secs = 0;       // seconds held so far
+    };
+    void HoldAbort(HeldAbort& h, bool heater, uint8_t prev, uint8_t now);
+    void SendHeldAbort(HeldAbort& h, bool heater);
+    // Whether the BCU's ClimateState currently owns v.e.hvac (fresh, and describing a BCU climate
+    // session rather than "ignition on" / "init"); otherwise the clima ECU's 0x5EA bit decides.
+    bool BapClimateAuthoritative() const;
+    // A seat / window heating STOP with a fresh ClimateState whose heater state is not running: there is
+    // nothing to stop (the OCU finishes such a stop without arming or triggering).
+    bool HeaterAlreadyOff() const;
     // If BC_TIMER_LIST and the cache holds the mask + every slot, publish it (instant list). CP_PROFILE only.
     void TimerListMaybeComplete();
     // If BC_TIMER_SET/ENABLE and the enable mask is cached, RMW-write now (record + mask) and go to
@@ -291,27 +378,77 @@ class VWeGolfBatteryControl {
     bool     m_timer_seen[kNumTimers]  = {};        // slot i has broadcast a record at least once
     uint8_t  m_timer_mask       = 0;                // cached TimerState enable mask (bits 0..3)
     bool     m_timer_mask_seen  = false;            // the enable mask has been cached at least once
+    uint8_t  m_timer_expired    = 0;                // cached TimerState byte 1 (expired-timer mask)
     uint8_t  m_timer_slot       = 0;                // SET/ENABLE target slot (1..4)
     bap::egolf::Timer m_timer_write;                // SET: the record to write
     bool     m_timer_write_record = false;          // SET writes a record; ENABLE does not
     bool     m_timer_enable     = false;            // desired enabled state of the target slot
     uint8_t  m_timer_target_mask = 0;               // the enable mask we wrote (confirm when it echoes)
 
+    // Passive status state. m_status_seen[] holds each property's last body (index 0 = PlugState,
+    // 1 = ChargeState, 2 = ClimateState) for change detection; len 0 = log the next one regardless
+    // (reset at the start of each command and on sleep). The *_state members are the last decoded
+    // values (0xFF = none yet), used for the abort-transition notifications and v.e.hvac; the climate
+    // one resets on sleep, the charge / plug ones persist across sleep (charging continues asleep).
+    static constexpr uint8_t kClimateFreshSecs = 30;  // ClimateState heartbeat is ~13 s
+    // No status property heard on either bus for this long = the BCU is asleep -> ClearStatus().
+    static constexpr uint8_t kStatusSilentSecs = 30;
+    uint8_t  m_status_age         = 0xFF;  // seconds since the last status property (any bus)
+    bap::AssemblerT<128, 4> m_fcan_asm;    // FCAN copy of the BCU stream (GetAll = 79 bytes)
+    struct StatusSeen { uint8_t raw[12]; uint8_t len; };
+    StatusSeen m_status_seen[3]   = {};
+    uint8_t  m_cs_state           = 0xFF;  // last climateState ("power reduction" while climating = running)
+    uint8_t  m_hs_state           = 0xFF;  // last seatheaterWindowState (resets on sleep like m_cs_state)
+    uint8_t  m_cs_age             = 0xFF;  // seconds since the last ClimateState (saturates at 255)
+    // An abort value is notified only if the state does not turn back into "running" within this time;
+    // one that does is only logged. Longer than one ClimateState heartbeat (~13 s), so the BCU has
+    // repeated the state.
+    static constexpr uint8_t kAbortHoldSecs = 15;
+    HeldAbort m_cs_abort;                  // climate state machine
+    HeldAbort m_hs_abort;                  // seat / window heating state machine
+    uint8_t  m_chs_state          = 0xFF;  // last chargeState
+    uint8_t  m_plug_lock_state    = 0xFF;  // last plug lockState
+    bool     m_status_cleared     = false; // ClearStatus() done since the last status property
+
+    OvmsMetricString* m_ms_climate_state       = nullptr;  // xvg.v.env.climate.state
+    OvmsMetricString* m_ms_climate_heaterstate = nullptr;  // xvg.v.env.climate.heaterstate
+    OvmsMetricString* m_ms_climate_mode        = nullptr;  // xvg.v.env.climate.mode
+    OvmsMetricString* m_ms_climate_heaters     = nullptr;  // xvg.v.env.climate.heaters
+    OvmsMetricString* m_ms_climate_raw         = nullptr;  // xvg.v.env.climate.raw
+    OvmsMetricBool*   m_ms_front_window        = nullptr;  // xvg.v.env.heated_front_window
+    OvmsMetricBool*   m_ms_rear_window         = nullptr;  // xvg.v.env.heated_rear_window
+    OvmsMetricString* m_ms_charge_mode         = nullptr;  // xvg.v.c.bcu.mode
+    OvmsMetricString* m_ms_charge_state        = nullptr;  // xvg.v.c.bcu.state
+    OvmsMetricString* m_ms_charge_raw          = nullptr;  // xvg.v.c.bcu.raw
+    OvmsMetricInt*    m_ms_charge_remaining    = nullptr;  // xvg.v.c.bcu.remaining (minutes, -1 = none)
+    OvmsMetricString* m_ms_charge_startreason  = nullptr;  // xvg.v.c.bcu.startreason
+    OvmsMetricString* m_ms_plug_state          = nullptr;  // xvg.v.c.plug.state
+    OvmsMetricString* m_ms_plug_supply         = nullptr;  // xvg.v.c.plug.supply
+    OvmsMetricString* m_ms_plug_lock           = nullptr;  // xvg.v.c.plug.lock
+    OvmsMetricString* m_ms_plug_lockerror      = nullptr;  // xvg.v.c.plug.lockerror
+
     ClimatePhase m_phase       = CP_IDLE;
     BcOp    m_op            = BC_CLIMATE;  // which operation the in-flight command performs
-    uint8_t m_param         = 0;      // BC_SET_CURRENT: clamped charge-current limit (amps)
+    uint8_t m_param         = 0;      // BC_SET_CURRENT: clamped amps; BC_SEAT_HEAT: PO_SEAT_* mask
+    uint8_t m_armed_op      = 0;      // operation / operation2 profile 0 holds after SendArm() (written
+    uint8_t m_armed_op2     = 0;      // or already there), for LogArmedProfile()
     bool    m_enable        = false;  // requested on/off for the in-flight command
     bool    m_bcu_seen      = false;  // BCU (0x17332510) heard since this command's wake
     bool    m_have_profile0 = false;  // global profile 0 read back this command cycle (the arm gate)
     bool    m_arm_skipped   = false;  // SendArm() skipped the write (op already correct) -> no echo coming
     bool    m_apply         = false;  // BC_SET_CURRENT while charging: re-fire the start after the write
                                       // so the RUNNING charge picks up the new current (else it ignores it)
-    bool    m_confirmed     = false;  // BCU echoed "49 58 <flag>" matching the request
+    bool    m_confirmed     = false;  // command done (49 58 echo, write echo, or the heater state for heating)
+    bool    m_processing    = false;  // BCU sent Processing "39 58" for our trigger (CP_CONFIRM)
+    bool    m_refused       = false;  // a START was processed and then reported failed (49 58 00)
+    bool    m_trigger_answered = false;  // seat / window heating: the BCU answered the trigger (49 58 <flag>)
+    uint8_t m_heat_missing  = 0;      // seat / window heating start: requested heater bits not started
     bool    m_error         = false;  // BCU returned a BAP ERROR response to the request
     bool    m_tx_fail       = false;  // a CAN write failed and the BCU was never heard
     uint8_t m_wake_hold     = 0;      // Ticker1 countdown for the NM-wake bridge (seconds)
     uint8_t m_phase_secs    = 0;      // seconds in the current phase (lost-reply backstop timer)
     uint8_t m_collect_secs  = 0;      // BC_TIMER_LIST: seconds spent collecting the timer broadcast
+    vwegolf_nm::Sender m_nm{VWEGOLF_NM_WAKE_NODE};  // NM wake frames of the in-flight command
 };
 
 #endif  // __VEHICLE_VWEGOLF_BAT_CTRL_H__

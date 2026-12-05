@@ -197,7 +197,8 @@ static void test_bap_long_length() {
     CHECK(small.stats().replaced == 1, "the oversize start still clears its group");
 }
 
-// Seen on the car: a ClimateState heartbeat lost its continuation, then the profile list lost one continuation, and the
+// A false alert seen on the car ("Window/seat heating not started: unknown (14)"): a
+// ClimateState heartbeat lost its continuation, then the profile list lost one continuation, and the
 // old reassembler completed the stale ClimateState start with the list's last frame (c0 65 6e 64)
 // as 00 00 00 0a 65 6e 64.
 static void test_bap_stitch_lost_continuation() {
