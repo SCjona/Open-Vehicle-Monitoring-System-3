@@ -727,11 +727,8 @@ void OvmsVehicleVWeGolf::DecodeFrame(CAN_frame_t* p_frame) {
             //   //
             // }
 
-            // Front window heating request (bit 7): the BCU raises it at a remote climate start when
-            // profile 0 asks for the windscreen, and drops it again if the car declines (e.g. above the
-            // HVAC module's 4 °C rule) — so it is the request, not the heater state. The heater state
-            // (xvg.v.env.heated_front_window) comes from the BCU's ClimateState (0x12) instead.
-            tmp_u8 = ((uint8_t)(d[7] & 0x80) >> 7);
+            // Bit 7 is the BCU's front window heating request, not the heater state, so it is not
+            // decoded: xvg.v.env.heated_front_window comes from the BCU's ClimateState (0x12).
 
             // ESP_LOGV(TAG, "0x0594 charging=%d timer=%d type=%s setpoint=%.1f°C",
                      // StdMetrics.ms_v_charge_inprogress->AsBool(),
