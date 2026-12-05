@@ -1572,6 +1572,120 @@ void test_status_from_getall_and_sleep() {
     delete v;
 }
 
+// One BCU status frame on KCAN, received at `ms` (mock: 1 tick = 1 ms).
+struct TimedFrame { uint32_t ms; std::vector<uint8_t> d; };
+static void feed_kcan_timed(OvmsVehicleVWeGolf* v, const std::vector<TimedFrame>& frames) {
+    for (const TimedFrame& t : frames) {
+        g_tick_count = t.ms;
+        CAN_frame_t f{};
+        f.MsgID = BAP_STS_ID;
+        f.origin = v->m_can3;
+        f.FIR.B.DLC = (uint8_t)t.d.size();
+        for (size_t i = 0; i < t.d.size(); i++) f.data.u8[i] = t.d[i];
+        v->IncomingFrameCan3(&f);
+    }
+}
+
+// A BCU telegram's CAN frames on `group`, as the BCU sends them.
+static std::vector<std::vector<uint8_t>> bcu_frames(uint8_t op, uint8_t func, const std::vector<uint8_t>& body,
+                                                    uint8_t group) {
+    std::vector<std::vector<uint8_t>> out;
+    auto sink = [&](const uint8_t* d, uint8_t dlc) -> bool { out.emplace_back(d, d + dlc); return true; };
+    bap::sendElement(sink, (bap::Opcode)op, bap::egolf::kLsg, func, body.data(), (uint16_t)body.size(), group);
+    return out;
+}
+
+// The BCU sends an unprompted GetAll right after a change it made itself. Its values are from before
+// the change, and it completes after the new statuses: a property whose status completed after the
+// GetAll's first frame keeps the status. A GetAll that started after the status is used.
+void test_status_getall_older_than_status() {
+    printf("\ntest_status_getall_older_than_status\n");
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    auto* v = new OvmsVehicleVWeGolf();
+
+    // Climate run time over, real KCAN frames (times in ms): heartbeats with climate running, then the
+    // BCU's GetAll on group 0 (start 540070, end 540820) with the ChargeState (group 1) and ClimateState
+    // (group 2) statuses of the stop interleaved and complete at 540470 / 540520.
+    feed_kcan_timed(v, {
+        {535060, {0x39, 0x50, 0x0f, 0x00}},
+        {536060, {0x80, 0x09, 0x39, 0x51, 0x31, 0x4e, 0xff, 0xff}},
+        {536110, {0xc0, 0xff, 0xff, 0x00, 0xff, 0x01}},
+        {537060, {0x80, 0x07, 0x39, 0x52, 0x05, 0x00, 0x00, 0x0a}},
+        {537110, {0xc0, 0x00, 0xcb, 0x00}},
+        {538060, {0x39, 0x53, 0x03, 0x00}},
+        {539060, {0x80, 0x08, 0x39, 0x54, 0xff, 0xff, 0xff, 0x08}},
+        {539110, {0xc0, 0x1e, 0x02, 0x01, 0x00}},
+    });
+    CHECK(str_metric("xvg.v.env.climate.state") == "running" && hvac_on(), "before: climate running");
+    feed_kcan_timed(v, {
+        {539990, {0x49, 0x42, 0x03, 0x00, 0x25, 0x00, 0x04, 0x00}},
+        {540070, {0x80, 0x4f, 0x49, 0x41, 0x03, 0x00, 0x25, 0x00}},
+        {540120, {0xc0, 0x04, 0x00, 0x08, 0x00, 0x78, 0x07, 0xfe}},
+        {540170, {0xc1, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00}},
+        {540220, {0xc2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+        {540270, {0xc3, 0x0f, 0x00, 0x09, 0x00, 0x31, 0x4e, 0xff}},
+        {540320, {0x90, 0x09, 0x49, 0x51, 0x01, 0x4e, 0xff, 0xff}},
+        {540370, {0xa0, 0x07, 0x49, 0x52, 0x00, 0x00, 0x00, 0x0a}},
+        {540420, {0xc4, 0xff, 0xff, 0xff, 0x00, 0xff, 0x01, 0x07}},
+        {540470, {0xd0, 0xff, 0xff, 0x00, 0xff, 0x01}},
+        {540520, {0xe0, 0x00, 0xbb, 0x00}},
+    });
+    CHECK(str_metric("xvg.v.env.climate.state") == "idle" && !hvac_on(), "climate stop status: idle, v.e.hvac off");
+    feed_kcan_timed(v, {
+        {540570, {0xc5, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x00, 0xcb}},
+        {540620, {0xc6, 0x00, 0x03, 0x00, 0x08, 0x00, 0xff, 0xff}},
+        {540670, {0xc7, 0xff, 0x08, 0x1e, 0x02, 0x01, 0x00, 0x08}},
+        {540720, {0xc8, 0x00, 0xff, 0xff, 0xff, 0x09, 0x00, 0xc0}},
+        {540770, {0xc9, 0x03, 0x00, 0x08, 0x00, 0x1a, 0x0c, 0x02}},
+        {540820, {0xca, 0x0f, 0x05, 0x01, 0x02, 0x00}},
+    });
+    CHECK(str_metric("xvg.v.env.climate.state") == "idle" && !hvac_on() && !bool_metric("ms_v_env_heating"),
+          "GetAll started before the stop: climate stays idle, v.e.hvac / heating off");
+    CHECK(str_metric("xvg.v.c.bcu.raw") == "01 4e ff ff ff ff 00 ff 01",
+          "GetAll started before the stop: ChargeState keeps the status");
+    CHECK(MyNotify.count == 0, "no notification");
+
+    // Charge target reached: ChargeState status "idle" completes inside a GetAll that still says "running".
+    const std::vector<uint8_t> kChsIdle = {0x01, 0x4f, 0xff, 0xff, 0xff, 0xff, 0x00, 0xff, 0x01};
+    inject_bap_status(v, bap::egolf::FUNC_CHARGE_STATE, {0x12, 0x4f, 0xa0, 0x00, 0xff, 0xff, 0x00, 0xff, 0x21});
+    CHECK(str_metric("xvg.v.c.bcu.state") == "running", "charge running");
+    auto ga = bcu_frames(bap::OP_STATUS, bap::egolf::FUNC_BAP_GETALL, kGetAllCharging, 0);
+    auto st = bcu_frames(bap::OP_STATUS, bap::egolf::FUNC_CHARGE_STATE, kChsIdle, 1);
+    std::vector<TimedFrame> seq;
+    uint32_t t = 600000;
+    seq.push_back({t, ga[0]});
+    for (auto& f : st) seq.push_back({t += 50, f});
+    for (size_t i = 1; i < ga.size(); i++) seq.push_back({t += 50, ga[i]});
+    feed_kcan_timed(v, seq);
+    CHECK(str_metric("xvg.v.c.bcu.state") == "idle" && str_metric("xvg.v.c.bcu.raw") == "01 4f ff ff ff ff 00 ff 01",
+          "GetAll started before the charge end: ChargeState stays idle");
+
+    // A GetAll that starts after the last status is used: SOC and remaining time move on without a
+    // ChargeState status.
+    inject_bap_status(v, bap::egolf::FUNC_CHARGE_STATE, {0x12, 0x4e, 0xaa, 0x00, 0xff, 0xff, 0x00, 0xff, 0x21});
+    t += 12000;
+    seq.clear();
+    for (auto& f : ga) seq.push_back({t += 50, f});
+    feed_kcan_timed(v, seq);
+    CHECK(str_metric("xvg.v.c.bcu.raw") == "12 4f a0 00 ff ff 00 ff 21" &&
+          g_metrics.numbers["xvg.v.c.bcu.remaining"] == 160, "GetAll started after the status: used (160 min)");
+
+    // After the bus has slept, a GetAll is used whatever the clock says (no stale status time).
+    for (int i = 0; i <= 31; i++) call_ticker1(v, i);  // no BCU status for > 30 s
+    std::vector<uint8_t> later = kGetAllCharging;
+    later[31] = 0x96;                                    // ChargeState remaining 150 min
+    auto ga2 = bcu_frames(bap::OP_STATUS, bap::egolf::FUNC_BAP_GETALL, later, 0);
+    seq.clear();
+    t = 1000;                                            // clock behind the last status (wrapped)
+    for (auto& f : ga2) seq.push_back({t += 50, f});
+    feed_kcan_timed(v, seq);
+    CHECK(g_metrics.numbers["xvg.v.c.bcu.remaining"] == 150, "after sleep: the next GetAll is used");
+
+    g_tick_count = 0;
+    delete v;
+}
+
 // ---------------------------------------------------------------------------
 // FCAN (can2) charging fallback: used only while KCAN sleeps, passive only
 // ---------------------------------------------------------------------------
@@ -2675,6 +2789,7 @@ void test_bat_ctrl_all() {
     test_climate_power_reduction();
     test_bap_reassembler_timeout();
     test_status_from_getall_and_sleep();
+    test_status_getall_older_than_status();
     test_fcan_charging_fallback();
     // OCU-style arming: climate / window heating / seat heating as separate sequences
     test_climate_arm_clears_window_bits();

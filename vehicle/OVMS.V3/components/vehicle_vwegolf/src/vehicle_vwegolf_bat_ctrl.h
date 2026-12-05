@@ -397,6 +397,11 @@ class VWeGolfBatteryControl {
     bap::AssemblerT<128, 4> m_fcan_asm;    // FCAN copy of the BCU stream (GetAll = 79 bytes)
     struct StatusSeen { uint8_t raw[12]; uint8_t len; };
     StatusSeen m_status_seen[3]   = {};
+    // When each property's own status / heartbeat last completed (BapNowMs, same index as
+    // m_status_seen; valid while m_status_heard[i]). A GetAll that started before it carries an older
+    // value for that property and is not used for it. Cleared by ClearStatus().
+    uint32_t m_status_ms[3]       = {};
+    bool     m_status_heard[3]    = {};
     uint8_t  m_cs_state           = 0xFF;  // last climateState ("power reduction" while climating = running)
     uint8_t  m_hs_state           = 0xFF;  // last seatheaterWindowState (resets on sleep like m_cs_state)
     uint8_t  m_cs_age             = 0xFF;  // seconds since the last ClimateState (saturates at 255)
