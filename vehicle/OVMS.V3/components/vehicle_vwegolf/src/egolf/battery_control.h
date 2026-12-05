@@ -546,8 +546,8 @@ bap::SendResult sendClimateSequence(Sink&& sink, bool on) {
 // Passive decode of the BCU's status / heartbeat broadcasts on 0x17332510 (and of the copies inside a
 // GetAll reply). State numbers are the MIB2 firmware's DSI enum values, which is what the wire carries
 // [WIRE: ClimateState 2 / 11 / 12]. Nibble pairs are high nibble first; boolean bitsets are LSB-first,
-// like the profile operation byte. The *Name() helpers below mark a value "(unconfirmed)" when it is a
-// firmware name that has not yet been seen on the wire in the matching car state.
+// like the profile operation byte. Names come from the firmware; the name tables in battery_control.cpp
+// mark the values seen on the wire in the matching car state.
 
 // ClimateState (func 0x12), 7 bytes [WIRE]:
 //   [0]   climateMode bits (ClimateMode)
@@ -700,8 +700,8 @@ inline bool decodePlugState(const uint8_t* b, uint16_t len, PlugState& out) {
 }
 inline bool plugLockIsError(uint8_t lockState) { return lockState == 2 || lockState == 3; }
 
-// Value -> text, written into `out` (always NUL-terminated): "name", "name (unconfirmed)", or
-// "unknown (N)". The bitset variants list the set bits comma-separated ("none" if no bit is set).
+// Value -> text, written into `out` (always NUL-terminated): "name", or "unknown (N)". The bitset
+// variants list the set bits comma-separated ("none" if no bit is set).
 // Return the string length (truncated to cap - 1).
 size_t climateStateName(uint8_t v, char* out, size_t cap);
 size_t heaterStateName(uint8_t v, char* out, size_t cap);

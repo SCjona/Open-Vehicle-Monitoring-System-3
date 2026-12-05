@@ -1129,7 +1129,7 @@ static const std::vector<uint8_t> kGetAllCharging = {
     0x08, 0x00, 0x1a, 0x08, 0x08, 0x10, 0x05, 0x01, 0x02, 0x00,        // 0x16 timer 3
 };
 
-// Pure decoders and names: confirmed values plain, firmware-only values "(unconfirmed)", undefined
+// Pure decoders and names: known values by name (also those not seen on a car yet), undefined
 // values "unknown (N)".
 void test_status_decoders_and_names() {
     printf("\ntest_status_decoders_and_names\n");
@@ -1145,20 +1145,20 @@ void test_status_decoders_and_names() {
     climateStateName(CS_RUNNING, s, sizeof(s));
     CHECK(strcmp(s, "running") == 0, "climate 12 = running");
     climateStateName(CS_ABORT_BATTERY_LOW, s, sizeof(s));
-    CHECK(strcmp(s, "aborted: battery low (unconfirmed)") == 0, "climate 10 = battery low (unconfirmed)");
+    CHECK(strcmp(s, "aborted: battery low") == 0, "climate 10 = battery low");
     climateStateName(5, s, sizeof(s));
     CHECK(strcmp(s, "unknown (5)") == 0, "climate 5 = unknown (5)");
     climateModeNames(0x11, s, sizeof(s));
     CHECK(strcmp(s, "climating,ventilation") == 0, "mode 0x11 = climating,ventilation");
     climateModeNames(0x0a, s, sizeof(s));
-    CHECK(strcmp(s, "defrost (unconfirmed),cooling (unconfirmed)") == 0, "mode 0x0a = unconfirmed bits");
+    CHECK(strcmp(s, "defrost,cooling") == 0, "mode 0x0a = defrost,cooling");
     climateModeNames(0x00, s, sizeof(s));
     CHECK(strcmp(s, "none") == 0, "mode 0x00 = none");
     climateModeNames(0x84, s, sizeof(s));
     CHECK(strcmp(s, "heating,unknown bits 0x80") == 0, "mode with an undefined bit");
     climateHeaterNames(0x13, s, sizeof(s));
-    CHECK(strcmp(s, "seat front left (unconfirmed),seat front right (unconfirmed),front window") == 0,
-          "heaters 0x13 = FL + FR (unconfirmed) + front window");
+    CHECK(strcmp(s, "seat front left,seat front right,front window") == 0,
+          "heaters 0x13 = FL + FR + front window");
     climateHeaterNames(0x13, s, 12);
     CHECK(strlen(s) == 11, "names truncate safely to the buffer");
 
@@ -1176,7 +1176,7 @@ void test_status_decoders_and_names() {
     chargeModeName(CHM_CONDITIONING, s, sizeof(s));
     CHECK(strcmp(s, "conditioning") == 0, "charge mode 3 = conditioning");
     chargeStateName(CHS_ABORT_NO_SUPPLY, s, sizeof(s));
-    CHECK(strcmp(s, "aborted: power supply not available (unconfirmed)") == 0, "charge state 11 name");
+    CHECK(strcmp(s, "aborted: power supply not available") == 0, "charge state 11 name");
 
     PlugState ps;
     const uint8_t pb[] = {0x0f, 0x00};
@@ -1296,7 +1296,7 @@ void test_status_abort_notifications() {
     CHECK(MyNotify.count == 0, "running -> battery low: held for 15 s");
     tick_secs(v, 1);
     CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate", "running -> battery low notifies");
-    CHECK(MyNotify.last_value == "Climate stopped: aborted: battery low (unconfirmed)", "climate abort text");
+    CHECK(MyNotify.last_value == "Climate stopped: aborted: battery low", "climate abort text");
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, battLow);
     tick_secs(v, 20);
     CHECK(MyNotify.count == 1, "repeat of the same state: no second notification");
@@ -1304,7 +1304,7 @@ void test_status_abort_notifications() {
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kCsIdle);
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, battLow);
     tick_secs(v, 15);
-    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate not started: aborted: battery low (unconfirmed)",
+    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate not started: aborted: battery low",
           "idle -> battery low: 'not started'");
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kCsRunning);
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kCsIgnition);
@@ -1318,7 +1318,7 @@ void test_status_abort_notifications() {
     CHECK(g_metrics.numbers["xvg.v.c.bcu.remaining"] == -1, "remaining ff ff -> -1 (none)");
     inject_bap_status(v, bap::egolf::FUNC_CHARGE_STATE, {0x1b, 0x3e, 0xff, 0xff, 0xff, 0xff, 0x00, 0xff, 0x01});
     CHECK(MyNotify.count == 3 && MyNotify.last_subtype == "xvg.charge" &&
-          MyNotify.last_value == "Charging stopped: aborted: power supply not available (unconfirmed)",
+          MyNotify.last_value == "Charging stopped: aborted: power supply not available",
           "charge running -> no supply notifies");
 
     // PlugState: locked + plugged, then an unlock error.
@@ -1327,7 +1327,7 @@ void test_status_abort_notifications() {
           str_metric("xvg.v.c.plug.lock") == "locked" &&
           str_metric("xvg.v.c.plug.lockerror") == "no error", "plug metrics");
     inject_bap_status(v, bap::egolf::FUNC_PLUG_STATE, {0x13, 0x11});
-    CHECK(MyNotify.count == 4 && MyNotify.last_value == "Charge port lock: unlock error (unconfirmed)",
+    CHECK(MyNotify.count == 4 && MyNotify.last_value == "Charge port lock: unlock error",
           "plug unlock error notifies");
 
     delete v;
@@ -1349,7 +1349,7 @@ void test_heater_unknown_state_no_alert() {
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xb7, 0x00});
     tick_secs(v, 15);
     CHECK(MyNotify.count == 1 &&
-          MyNotify.last_value == "Window/seat heating not started: aborted: device error (unconfirmed)",
+          MyNotify.last_value == "Window/seat heating not started: aborted: device error",
           "heater -> device error (a named abort) still notifies");
 
     delete v;
@@ -1395,7 +1395,7 @@ void test_climate_abort_held() {
     tick_secs(v, 3);
     inject_bap_status(v, F, kCsBattLow);
     tick_secs(v, 12);
-    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate stopped: aborted: battery low (unconfirmed)",
+    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate stopped: aborted: battery low",
           "another abort while held: the latest is notified, 15 s after the first");
 
     // Seat / window heating: running -> device error -> running.
@@ -2379,7 +2379,7 @@ void test_status_extra_fields() {
     chargeStartReasonName(3, s, sizeof(s));
     CHECK(strcmp(s, "timer 3") == 0, "start reason 3 = timer 3 (seen on the car)");
     chargeStartReasonName(6, s, sizeof(s));
-    CHECK(strcmp(s, "push button (unconfirmed)") == 0, "start reason 6 = push button (unconfirmed: not seen yet)");
+    CHECK(strcmp(s, "push button") == 0, "start reason 6 = push button (not seen on a car yet)");
     chargeStateName(CHS_COMPLETED, s, sizeof(s));
     CHECK(strcmp(s, "completed") == 0, "charge state completed (seen on the car)");
     climateStateName(CS_COMPLETED, s, sizeof(s));
@@ -2408,7 +2408,7 @@ void test_status_extra_fields() {
     inject_bap_status(v, FUNC_CLIMATE_STATE, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xba, 0x00});
     tick_secs(v, 15);
     CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate" &&
-          MyNotify.last_value == "Window/seat heating stopped: aborted: battery low (unconfirmed)",
+          MyNotify.last_value == "Window/seat heating stopped: aborted: battery low",
           "heater state running -> battery low notifies");
     inject_bap_status(v, FUNC_CLIMATE_STATE, std::vector<uint8_t>(cb, cb + sizeof(cb)));
     inject_bap_status(v, FUNC_CLIMATE_STATE, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xb2, 0x00});

@@ -142,11 +142,11 @@ size_t decodeProfileArray(const uint8_t* body, uint16_t bodyLen,
 // ---------------------------------------------------------------------------
 
 namespace {
-// One enum value or bit: its name, and whether it has been seen on the wire in the matching car state.
+// One enum value or bit and its name. Values seen on the wire in the matching car state are marked
+// [WIRE]; the others are firmware names not seen on a car yet.
 struct ValueName {
   uint8_t value;
   const char* name;
-  bool confirmed;
 };
 
 // snprintf into out + len, keeping len <= cap - 1 when the output is truncated.
@@ -162,7 +162,7 @@ size_t nameOf(const ValueName* table, size_t n, uint8_t v, char* out, size_t cap
   if (cap == 0) return 0;
   for (size_t i = 0; i < n; i++) {
     if (table[i].value == v)
-      return appendf(out, cap, 0, "%s%s", table[i].name, table[i].confirmed ? "" : " (unconfirmed)");
+      return appendf(out, cap, 0, "%s%s", table[i].name, "");
   }
   int len = snprintf(out, cap, "unknown (%u)", (unsigned)v);
   return len < 0 ? 0 : ((size_t)len < cap ? (size_t)len : cap - 1);
@@ -178,7 +178,7 @@ size_t bitNames(const ValueName* table, size_t n, uint8_t bits, char* out, size_
     known |= table[i].value;
     if (!(bits & table[i].value)) continue;
     if (len) len = appendf(out, cap, len, "%s%s", ",", "");
-    len = appendf(out, cap, len, "%s%s", table[i].name, table[i].confirmed ? "" : " (unconfirmed)");
+    len = appendf(out, cap, len, "%s%s", table[i].name, "");
   }
   if (bits & ~known) {
     char hex[8];
@@ -192,100 +192,100 @@ size_t bitNames(const ValueName* table, size_t n, uint8_t bits, char* out, size_
 #define VWE_N(t) (sizeof(t) / sizeof((t)[0]))
 
 const ValueName kClimateStates[] = {
-  {CS_INIT, "init", false},
-  {CS_ABORT_BODY_OPEN, "aborted: car body open", false},
-  {CS_ABORT_IGNITION_ON, "aborted: ignition on", true},
-  {CS_ABORT_NO_FUEL, "aborted: park heater fuel low", false},
-  {CS_ABORT_HEATER_MAX_TIME, "aborted: park heater max time", false},
-  {CS_ABORT_NO_EXT_SUPPLY, "aborted: no external supply", false},
-  {CS_ABORT_DEVICE_ERROR, "aborted: device error", false},
-  {CS_ABORT_BATTERY_CONDITION, "aborted: battery condition", false},
-  {CS_ABORT_BATTERY_CHARGING, "aborted: battery charging", false},
-  {CS_ABORT_BATTERY_LOW, "aborted: battery low", false},
-  {CS_IDLE, "idle", true},
-  {CS_RUNNING, "running", true},
-  {CS_ABORT_NOT_IN_PARK, "aborted: not in park", false},
-  {CS_ABORT_POWER_REDUCTION, "aborted: power reduction", true},  // [WIRE: for 0.5-2 s,
-                                                                 //  climate kept running]
-  {CS_COMPLETED, "completed", true},  // [WIRE: remote climate ended as the car was switched on]
+  {CS_INIT, "init"},
+  {CS_ABORT_BODY_OPEN, "aborted: car body open"},
+  {CS_ABORT_IGNITION_ON, "aborted: ignition on"},  // [WIRE]
+  {CS_ABORT_NO_FUEL, "aborted: park heater fuel low"},
+  {CS_ABORT_HEATER_MAX_TIME, "aborted: park heater max time"},
+  {CS_ABORT_NO_EXT_SUPPLY, "aborted: no external supply"},
+  {CS_ABORT_DEVICE_ERROR, "aborted: device error"},
+  {CS_ABORT_BATTERY_CONDITION, "aborted: battery condition"},
+  {CS_ABORT_BATTERY_CHARGING, "aborted: battery charging"},
+  {CS_ABORT_BATTERY_LOW, "aborted: battery low"},
+  {CS_IDLE, "idle"},  // [WIRE]
+  {CS_RUNNING, "running"},  // [WIRE]
+  {CS_ABORT_NOT_IN_PARK, "aborted: not in park"},
+  {CS_ABORT_POWER_REDUCTION, "aborted: power reduction"},  // [WIRE: for 0.5-2 s,
+                                                           //  climate kept running]
+  {CS_COMPLETED, "completed"},  // [WIRE: remote climate ended as the car was switched on]
 };
 // seatheaterWindowState uses a subset of the climateState numbers.
 const ValueName kHeaterStates[] = {
-  {CS_INIT, "init", false},
-  {CS_ABORT_IGNITION_ON, "aborted: ignition on", false},
-  {CS_ABORT_DEVICE_ERROR, "aborted: device error", false},
-  {CS_ABORT_BATTERY_CONDITION, "aborted: battery condition", false},
-  {CS_ABORT_BATTERY_LOW, "aborted: battery low", false},
-  {CS_IDLE, "idle", true},
-  {CS_RUNNING, "running", true},
-  {CS_COMPLETED, "completed", false},
+  {CS_INIT, "init"},
+  {CS_ABORT_IGNITION_ON, "aborted: ignition on"},
+  {CS_ABORT_DEVICE_ERROR, "aborted: device error"},
+  {CS_ABORT_BATTERY_CONDITION, "aborted: battery condition"},
+  {CS_ABORT_BATTERY_LOW, "aborted: battery low"},
+  {CS_IDLE, "idle"},  // [WIRE]
+  {CS_RUNNING, "running"},  // [WIRE]
+  {CS_COMPLETED, "completed"},
 };
 const ValueName kClimateModes[] = {
-  {CM_CLIMATING, "climating", true},
-  {CM_DEFROST, "defrost", false},
-  {CM_HEATING, "heating", true},
-  {CM_COOLING, "cooling", false},
-  {CM_VENTILATION, "ventilation", true},
-  {CM_FUEL_HEATING, "fuel heating", false},
+  {CM_CLIMATING, "climating"},  // [WIRE]
+  {CM_DEFROST, "defrost"},
+  {CM_HEATING, "heating"},  // [WIRE]
+  {CM_COOLING, "cooling"},
+  {CM_VENTILATION, "ventilation"},  // [WIRE]
+  {CM_FUEL_HEATING, "fuel heating"},
 };
 const ValueName kClimateHeaters[] = {
-  {CH_SEAT_FL, "seat front left", false},
-  {CH_SEAT_FR, "seat front right", false},
-  {CH_SEAT_RL, "seat rear left", false},
-  {CH_SEAT_RR, "seat rear right", false},
-  {CH_WINDOW_FRONT, "front window", true},
-  {CH_WINDOW_REAR, "rear window", true},  // [WIRE: 0x20 with 0x588 byte 2 bit 0x10]
+  {CH_SEAT_FL, "seat front left"},
+  {CH_SEAT_FR, "seat front right"},
+  {CH_SEAT_RL, "seat rear left"},
+  {CH_SEAT_RR, "seat rear right"},
+  {CH_WINDOW_FRONT, "front window"},  // [WIRE]
+  {CH_WINDOW_REAR, "rear window"},  // [WIRE: 0x20 with 0x588 byte 2 bit 0x10]
 };
 const ValueName kChargeModes[] = {
-  {CHM_OFF, "off", true},
-  {CHM_AC, "AC", true},    // [WIRE: AC charging]
-  {CHM_DC, "DC", false},
-  {CHM_CONDITIONING, "conditioning", true},
-  {CHM_AC_CONDITIONING, "AC + conditioning", false},
-  {CHM_DC_CONDITIONING, "DC + conditioning", false},
-  {CHM_INIT, "init", false},
+  {CHM_OFF, "off"},  // [WIRE]
+  {CHM_AC, "AC"},  // [WIRE: AC charging]
+  {CHM_DC, "DC"},
+  {CHM_CONDITIONING, "conditioning"},  // [WIRE]
+  {CHM_AC_CONDITIONING, "AC + conditioning"},
+  {CHM_DC_CONDITIONING, "DC + conditioning"},
+  {CHM_INIT, "init"},
 };
 const ValueName kChargeStates[] = {
-  {CHS_INIT, "init", false},
-  {CHS_IDLE, "idle", true},
-  {CHS_RUNNING, "running", true},  // [WIRE: AC charging, 0x12]
-  {CHS_CONSERVATION, "conservation", false},
-  {CHS_ABORT_TEMP_LOW, "aborted: temperature too low", false},
-  {CHS_ABORT_DEVICE_ERROR, "aborted: device error", false},
-  {CHS_ABORT_NO_SUPPLY, "aborted: power supply not available", false},
-  {CHS_ABORT_NOT_IN_PARK, "aborted: not in park", false},
-  {CHS_COMPLETED, "completed", true},  // [WIRE: charge ended as the cable was pulled]
+  {CHS_INIT, "init"},
+  {CHS_IDLE, "idle"},  // [WIRE]
+  {CHS_RUNNING, "running"},  // [WIRE: AC charging, 0x12]
+  {CHS_CONSERVATION, "conservation"},
+  {CHS_ABORT_TEMP_LOW, "aborted: temperature too low"},
+  {CHS_ABORT_DEVICE_ERROR, "aborted: device error"},
+  {CHS_ABORT_NO_SUPPLY, "aborted: power supply not available"},
+  {CHS_ABORT_NOT_IN_PARK, "aborted: not in park"},
+  {CHS_COMPLETED, "completed"},  // [WIRE: charge ended as the cable was pulled]
 };
 // ChargeState byte 8 high nibble, DSI numbering.
 const ValueName kChargeStartReasons[] = {
-  {0, "init", true},         // [WIRE: every reading with no charge running]
-  {1, "timer 1", true},      // [WIRE: charge for departure timer 1]
-  {2, "timer 2", true},      // [WIRE: charges for departure timer 2]
-  {3, "timer 3", true},      // [WIRE: 0x31 while departure timer 3 was set in the car]
-  {4, "timer 4", false},
-  {5, "immediately", true},  // [WIRE: after `charge start`]
-  {6, "push button", false},
+  {0, "init"},  // [WIRE: every reading with no charge running]
+  {1, "timer 1"},  // [WIRE: charge for departure timer 1]
+  {2, "timer 2"},  // [WIRE: charges for departure timer 2]
+  {3, "timer 3"},  // [WIRE: 0x31 while departure timer 3 was set in the car]
+  {4, "timer 4"},
+  {5, "immediately"},  // [WIRE: after `charge start`]
+  {6, "push button"},
 };
 const ValueName kPlugLockSetups[] = {
-  {0, "unlocked", true},
-  {1, "locked", true},     // [WIRE: cable locked while charging]
-  {15, "init", false},
+  {0, "unlocked"},  // [WIRE]
+  {1, "locked"},  // [WIRE: cable locked while charging]
+  {15, "init"},
 };
 const ValueName kPlugLockStates[] = {
-  {2, "auto-lock error", false},
-  {3, "unlock error", false},
-  {15, "no error", true},
+  {2, "auto-lock error"},
+  {3, "unlock error"},
+  {15, "no error"},  // [WIRE]
 };
 const ValueName kPlugSupplies[] = {
-  {0, "inactive", true},
-  {1, "active", true},     // [WIRE: while charging]
-  {2, "charging station connected", false},
-  {15, "init", false},
+  {0, "inactive"},  // [WIRE]
+  {1, "active"},  // [WIRE: while charging]
+  {2, "charging station connected"},
+  {15, "init"},
 };
 const ValueName kPlugStates[] = {
-  {0, "unplugged", true},
-  {1, "plugged", true},   // [WIRE: car plugged in and charging]
-  {15, "init", false},
+  {0, "unplugged"},  // [WIRE]
+  {1, "plugged"},  // [WIRE: car plugged in and charging]
+  {15, "init"},
 };
 }  // namespace
 
