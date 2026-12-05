@@ -41,7 +41,8 @@
 // records). Early-completion (all slots + mask) still finishes a lucky wake in a few seconds.
 static constexpr uint8_t kTimerCollectSecs = 15;
 
-// Receive time for the BAP reassemblers (their 500 ms inter-frame timeout), in ms.
+// Module time in ms: receive time for the BAP reassemblers (their 500 ms inter-frame timeout) and the
+// NM wake frame's timing.
 static uint32_t BapNowMs() {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 }
