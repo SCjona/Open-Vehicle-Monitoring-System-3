@@ -1131,7 +1131,7 @@ static const std::vector<uint8_t> kGetAllCharging = {
     0x08, 0x00, 0x1a, 0x08, 0x08, 0x10, 0x05, 0x01, 0x02, 0x00,        // 0x16 timer 3
 };
 
-// Pure decoders and names: confirmed values plain, firmware-only values "(unconfirmed)", undefined
+// Pure decoders and names: known values by name (also those not seen on a car yet), undefined
 // values "unknown (N)".
 void test_status_decoders_and_names() {
     printf("\ntest_status_decoders_and_names\n");
@@ -1147,20 +1147,20 @@ void test_status_decoders_and_names() {
     climateStateName(CS_RUNNING, s, sizeof(s));
     CHECK(strcmp(s, "running") == 0, "climate 12 = running");
     climateStateName(CS_ABORT_BATTERY_LOW, s, sizeof(s));
-    CHECK(strcmp(s, "aborted: battery low (unconfirmed)") == 0, "climate 10 = battery low (unconfirmed)");
+    CHECK(strcmp(s, "aborted: battery low") == 0, "climate 10 = battery low");
     climateStateName(5, s, sizeof(s));
     CHECK(strcmp(s, "unknown (5)") == 0, "climate 5 = unknown (5)");
     climateModeNames(0x11, s, sizeof(s));
     CHECK(strcmp(s, "climating,ventilation") == 0, "mode 0x11 = climating,ventilation");
     climateModeNames(0x0a, s, sizeof(s));
-    CHECK(strcmp(s, "defrost (unconfirmed),cooling (unconfirmed)") == 0, "mode 0x0a = unconfirmed bits");
+    CHECK(strcmp(s, "defrost,cooling") == 0, "mode 0x0a = defrost,cooling");
     climateModeNames(0x00, s, sizeof(s));
     CHECK(strcmp(s, "none") == 0, "mode 0x00 = none");
     climateModeNames(0x84, s, sizeof(s));
     CHECK(strcmp(s, "heating,unknown bits 0x80") == 0, "mode with an undefined bit");
     climateHeaterNames(0x13, s, sizeof(s));
-    CHECK(strcmp(s, "seat front left (unconfirmed),seat front right (unconfirmed),front window") == 0,
-          "heaters 0x13 = FL + FR (unconfirmed) + front window");
+    CHECK(strcmp(s, "seat front left,seat front right,front window") == 0,
+          "heaters 0x13 = FL + FR + front window");
     climateHeaterNames(0x13, s, 12);
     CHECK(strlen(s) == 11, "names truncate safely to the buffer");
 
@@ -1178,7 +1178,7 @@ void test_status_decoders_and_names() {
     chargeModeName(CHM_CONDITIONING, s, sizeof(s));
     CHECK(strcmp(s, "conditioning") == 0, "charge mode 3 = conditioning");
     chargeStateName(CHS_ABORT_NO_SUPPLY, s, sizeof(s));
-    CHECK(strcmp(s, "aborted: power supply not available (unconfirmed)") == 0, "charge state 11 name");
+    CHECK(strcmp(s, "aborted: power supply not available") == 0, "charge state 11 name");
 
     PlugState ps;
     const uint8_t pb[] = {0x0f, 0x00};
@@ -1298,7 +1298,7 @@ void test_status_abort_notifications() {
     CHECK(MyNotify.count == 0, "running -> battery low: held for 15 s");
     tick_secs(v, 1);
     CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate", "running -> battery low notifies");
-    CHECK(MyNotify.last_value == "Climate stopped: aborted: battery low (unconfirmed)", "climate abort text");
+    CHECK(MyNotify.last_value == "Climate stopped: aborted: battery low", "climate abort text");
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, battLow);
     tick_secs(v, 20);
     CHECK(MyNotify.count == 1, "repeat of the same state: no second notification");
@@ -1306,7 +1306,7 @@ void test_status_abort_notifications() {
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kCsIdle);
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, battLow);
     tick_secs(v, 15);
-    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate not started: aborted: battery low (unconfirmed)",
+    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate not started: aborted: battery low",
           "idle -> battery low: 'not started'");
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kCsRunning);
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, kCsIgnition);
@@ -1320,7 +1320,7 @@ void test_status_abort_notifications() {
     CHECK(g_metrics.numbers["xvg.v.c.bcu.remaining"] == -1, "remaining ff ff -> -1 (none)");
     inject_bap_status(v, bap::egolf::FUNC_CHARGE_STATE, {0x1b, 0x3e, 0xff, 0xff, 0xff, 0xff, 0x00, 0xff, 0x01});
     CHECK(MyNotify.count == 3 && MyNotify.last_subtype == "xvg.charge" &&
-          MyNotify.last_value == "Charging stopped: aborted: power supply not available (unconfirmed)",
+          MyNotify.last_value == "Charging stopped: aborted: power supply not available",
           "charge running -> no supply notifies");
 
     // PlugState: locked + plugged, then an unlock error.
@@ -1329,7 +1329,7 @@ void test_status_abort_notifications() {
           str_metric("xvg.v.c.plug.lock") == "locked" &&
           str_metric("xvg.v.c.plug.lockerror") == "no error", "plug metrics");
     inject_bap_status(v, bap::egolf::FUNC_PLUG_STATE, {0x13, 0x11});
-    CHECK(MyNotify.count == 4 && MyNotify.last_value == "Charge port lock: unlock error (unconfirmed)",
+    CHECK(MyNotify.count == 4 && MyNotify.last_value == "Charge port lock: unlock error",
           "plug unlock error notifies");
 
     delete v;
@@ -1351,7 +1351,7 @@ void test_heater_unknown_state_no_alert() {
     inject_bap_status(v, bap::egolf::FUNC_CLIMATE_STATE, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xb7, 0x00});
     tick_secs(v, 15);
     CHECK(MyNotify.count == 1 &&
-          MyNotify.last_value == "Window/seat heating not started: aborted: device error (unconfirmed)",
+          MyNotify.last_value == "Window/seat heating not started: aborted: device error",
           "heater -> device error (a named abort) still notifies");
 
     delete v;
@@ -1397,7 +1397,7 @@ void test_climate_abort_held() {
     tick_secs(v, 3);
     inject_bap_status(v, F, kCsBattLow);
     tick_secs(v, 12);
-    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate stopped: aborted: battery low (unconfirmed)",
+    CHECK(MyNotify.count == 2 && MyNotify.last_value == "Climate stopped: aborted: battery low",
           "another abort while held: the latest is notified, 15 s after the first");
 
     // Seat / window heating: running -> device error -> running.
@@ -1571,6 +1571,120 @@ void test_status_from_getall_and_sleep() {
     inject_bap_status(v, bap::egolf::FUNC_PROFILES_ARRAY, make_profile0_array(0x06));
     CHECK(sent_trigger(kcan(v)), "climate start still triggers with ClimateState frames interleaved");
 
+    delete v;
+}
+
+// One BCU status frame on KCAN, received at `ms` (mock: 1 tick = 1 ms).
+struct TimedFrame { uint32_t ms; std::vector<uint8_t> d; };
+static void feed_kcan_timed(OvmsVehicleVWeGolf* v, const std::vector<TimedFrame>& frames) {
+    for (const TimedFrame& t : frames) {
+        g_tick_count = t.ms;
+        CAN_frame_t f{};
+        f.MsgID = BAP_STS_ID;
+        f.origin = v->m_can3;
+        f.FIR.B.DLC = (uint8_t)t.d.size();
+        for (size_t i = 0; i < t.d.size(); i++) f.data.u8[i] = t.d[i];
+        v->IncomingFrameCan3(&f);
+    }
+}
+
+// A BCU telegram's CAN frames on `group`, as the BCU sends them.
+static std::vector<std::vector<uint8_t>> bcu_frames(uint8_t op, uint8_t func, const std::vector<uint8_t>& body,
+                                                    uint8_t group) {
+    std::vector<std::vector<uint8_t>> out;
+    auto sink = [&](const uint8_t* d, uint8_t dlc) -> bool { out.emplace_back(d, d + dlc); return true; };
+    bap::sendElement(sink, (bap::Opcode)op, bap::egolf::kLsg, func, body.data(), (uint16_t)body.size(), group);
+    return out;
+}
+
+// The BCU sends an unprompted GetAll right after a change it made itself. Its values are from before
+// the change, and it completes after the new statuses: a property whose status completed after the
+// GetAll's first frame keeps the status. A GetAll that started after the status is used.
+void test_status_getall_older_than_status() {
+    printf("\ntest_status_getall_older_than_status\n");
+    g_metrics = MetricStore{};
+    MyNotify = OvmsNotify{};
+    auto* v = new OvmsVehicleVWeGolf();
+
+    // Climate run time over, real KCAN frames (times in ms): heartbeats with climate running, then the
+    // BCU's GetAll on group 0 (start 540070, end 540820) with the ChargeState (group 1) and ClimateState
+    // (group 2) statuses of the stop interleaved and complete at 540470 / 540520.
+    feed_kcan_timed(v, {
+        {535060, {0x39, 0x50, 0x0f, 0x00}},
+        {536060, {0x80, 0x09, 0x39, 0x51, 0x31, 0x4e, 0xff, 0xff}},
+        {536110, {0xc0, 0xff, 0xff, 0x00, 0xff, 0x01}},
+        {537060, {0x80, 0x07, 0x39, 0x52, 0x05, 0x00, 0x00, 0x0a}},
+        {537110, {0xc0, 0x00, 0xcb, 0x00}},
+        {538060, {0x39, 0x53, 0x03, 0x00}},
+        {539060, {0x80, 0x08, 0x39, 0x54, 0xff, 0xff, 0xff, 0x08}},
+        {539110, {0xc0, 0x1e, 0x02, 0x01, 0x00}},
+    });
+    CHECK(str_metric("xvg.v.env.climate.state") == "running" && hvac_on(), "before: climate running");
+    feed_kcan_timed(v, {
+        {539990, {0x49, 0x42, 0x03, 0x00, 0x25, 0x00, 0x04, 0x00}},
+        {540070, {0x80, 0x4f, 0x49, 0x41, 0x03, 0x00, 0x25, 0x00}},
+        {540120, {0xc0, 0x04, 0x00, 0x08, 0x00, 0x78, 0x07, 0xfe}},
+        {540170, {0xc1, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x0a, 0x00}},
+        {540220, {0xc2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}},
+        {540270, {0xc3, 0x0f, 0x00, 0x09, 0x00, 0x31, 0x4e, 0xff}},
+        {540320, {0x90, 0x09, 0x49, 0x51, 0x01, 0x4e, 0xff, 0xff}},
+        {540370, {0xa0, 0x07, 0x49, 0x52, 0x00, 0x00, 0x00, 0x0a}},
+        {540420, {0xc4, 0xff, 0xff, 0xff, 0x00, 0xff, 0x01, 0x07}},
+        {540470, {0xd0, 0xff, 0xff, 0x00, 0xff, 0x01}},
+        {540520, {0xe0, 0x00, 0xbb, 0x00}},
+    });
+    CHECK(str_metric("xvg.v.env.climate.state") == "idle" && !hvac_on(), "climate stop status: idle, v.e.hvac off");
+    feed_kcan_timed(v, {
+        {540570, {0xc5, 0x00, 0x05, 0x00, 0x00, 0x0a, 0x00, 0xcb}},
+        {540620, {0xc6, 0x00, 0x03, 0x00, 0x08, 0x00, 0xff, 0xff}},
+        {540670, {0xc7, 0xff, 0x08, 0x1e, 0x02, 0x01, 0x00, 0x08}},
+        {540720, {0xc8, 0x00, 0xff, 0xff, 0xff, 0x09, 0x00, 0xc0}},
+        {540770, {0xc9, 0x03, 0x00, 0x08, 0x00, 0x1a, 0x0c, 0x02}},
+        {540820, {0xca, 0x0f, 0x05, 0x01, 0x02, 0x00}},
+    });
+    CHECK(str_metric("xvg.v.env.climate.state") == "idle" && !hvac_on() && !bool_metric("ms_v_env_heating"),
+          "GetAll started before the stop: climate stays idle, v.e.hvac / heating off");
+    CHECK(str_metric("xvg.v.c.bcu.raw") == "01 4e ff ff ff ff 00 ff 01",
+          "GetAll started before the stop: ChargeState keeps the status");
+    CHECK(MyNotify.count == 0, "no notification");
+
+    // Charge target reached: ChargeState status "idle" completes inside a GetAll that still says "running".
+    const std::vector<uint8_t> kChsIdle = {0x01, 0x4f, 0xff, 0xff, 0xff, 0xff, 0x00, 0xff, 0x01};
+    inject_bap_status(v, bap::egolf::FUNC_CHARGE_STATE, {0x12, 0x4f, 0xa0, 0x00, 0xff, 0xff, 0x00, 0xff, 0x21});
+    CHECK(str_metric("xvg.v.c.bcu.state") == "running", "charge running");
+    auto ga = bcu_frames(bap::OP_STATUS, bap::egolf::FUNC_BAP_GETALL, kGetAllCharging, 0);
+    auto st = bcu_frames(bap::OP_STATUS, bap::egolf::FUNC_CHARGE_STATE, kChsIdle, 1);
+    std::vector<TimedFrame> seq;
+    uint32_t t = 600000;
+    seq.push_back({t, ga[0]});
+    for (auto& f : st) seq.push_back({t += 50, f});
+    for (size_t i = 1; i < ga.size(); i++) seq.push_back({t += 50, ga[i]});
+    feed_kcan_timed(v, seq);
+    CHECK(str_metric("xvg.v.c.bcu.state") == "idle" && str_metric("xvg.v.c.bcu.raw") == "01 4f ff ff ff ff 00 ff 01",
+          "GetAll started before the charge end: ChargeState stays idle");
+
+    // A GetAll that starts after the last status is used: SOC and remaining time move on without a
+    // ChargeState status.
+    inject_bap_status(v, bap::egolf::FUNC_CHARGE_STATE, {0x12, 0x4e, 0xaa, 0x00, 0xff, 0xff, 0x00, 0xff, 0x21});
+    t += 12000;
+    seq.clear();
+    for (auto& f : ga) seq.push_back({t += 50, f});
+    feed_kcan_timed(v, seq);
+    CHECK(str_metric("xvg.v.c.bcu.raw") == "12 4f a0 00 ff ff 00 ff 21" &&
+          g_metrics.numbers["xvg.v.c.bcu.remaining"] == 160, "GetAll started after the status: used (160 min)");
+
+    // After the bus has slept, a GetAll is used whatever the clock says (no stale status time).
+    for (int i = 0; i <= 31; i++) call_ticker1(v, i);  // no BCU status for > 30 s
+    std::vector<uint8_t> later = kGetAllCharging;
+    later[31] = 0x96;                                    // ChargeState remaining 150 min
+    auto ga2 = bcu_frames(bap::OP_STATUS, bap::egolf::FUNC_BAP_GETALL, later, 0);
+    seq.clear();
+    t = 1000;                                            // clock behind the last status (wrapped)
+    for (auto& f : ga2) seq.push_back({t += 50, f});
+    feed_kcan_timed(v, seq);
+    CHECK(g_metrics.numbers["xvg.v.c.bcu.remaining"] == 150, "after sleep: the next GetAll is used");
+
+    g_tick_count = 0;
     delete v;
 }
 
@@ -2267,7 +2381,7 @@ void test_status_extra_fields() {
     chargeStartReasonName(3, s, sizeof(s));
     CHECK(strcmp(s, "timer 3") == 0, "start reason 3 = timer 3 (seen on the car)");
     chargeStartReasonName(6, s, sizeof(s));
-    CHECK(strcmp(s, "push button (unconfirmed)") == 0, "start reason 6 = push button (unconfirmed: not seen yet)");
+    CHECK(strcmp(s, "push button") == 0, "start reason 6 = push button (not seen on a car yet)");
     chargeStateName(CHS_COMPLETED, s, sizeof(s));
     CHECK(strcmp(s, "completed") == 0, "charge state completed (seen on the car)");
     climateStateName(CS_COMPLETED, s, sizeof(s));
@@ -2296,7 +2410,7 @@ void test_status_extra_fields() {
     inject_bap_status(v, FUNC_CLIMATE_STATE, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xba, 0x00});
     tick_secs(v, 15);
     CHECK(MyNotify.count == 1 && MyNotify.last_subtype == "xvg.climate" &&
-          MyNotify.last_value == "Window/seat heating stopped: aborted: battery low (unconfirmed)",
+          MyNotify.last_value == "Window/seat heating stopped: aborted: battery low",
           "heater state running -> battery low notifies");
     inject_bap_status(v, FUNC_CLIMATE_STATE, std::vector<uint8_t>(cb, cb + sizeof(cb)));
     inject_bap_status(v, FUNC_CLIMATE_STATE, {0x00, 0x00, 0x00, 0x0a, 0x00, 0xb2, 0x00});
@@ -2677,6 +2791,7 @@ void test_bat_ctrl_all() {
     test_climate_power_reduction();
     test_bap_reassembler_timeout();
     test_status_from_getall_and_sleep();
+    test_status_getall_older_than_status();
     test_fcan_charging_fallback();
     // OCU-style arming: climate / window heating / seat heating as separate sequences
     test_climate_arm_clears_window_bits();

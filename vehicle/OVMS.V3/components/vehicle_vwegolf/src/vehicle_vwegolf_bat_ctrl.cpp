@@ -41,7 +41,8 @@
 // records). Early-completion (all slots + mask) still finishes a lucky wake in a few seconds.
 static constexpr uint8_t kTimerCollectSecs = 15;
 
-// Receive time for the BAP reassemblers (their 500 ms inter-frame timeout), in ms.
+// Module time in ms: receive time for the BAP reassemblers (their 500 ms inter-frame timeout) and the
+// NM wake frame's timing.
 static uint32_t BapNowMs() {
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 }
@@ -833,6 +834,9 @@ void VWeGolfBatteryControl::HandleAmbientStatus(const bap::Element& el) {
     const char* kind = el.opcode == bap::OP_HEARTBEAT ? "hb" : "status";
     if (el.func == bap::egolf::FUNC_PLUG_STATE || el.func == bap::egolf::FUNC_CHARGE_STATE ||
         el.func == bap::egolf::FUNC_CLIMATE_STATE) {
+        const uint8_t idx = (uint8_t)(el.func - bap::egolf::FUNC_PLUG_STATE);
+        m_status_ms[idx] = BapNowMs();
+        m_status_heard[idx] = true;
         HandleStatusProperty(el.func, el.body, el.bodyLen, kind);
     } else if (el.func == bap::egolf::FUNC_BAP_GETALL && el.opcode == bap::OP_STATUS) {
         // Right after a BCU reset (a wake while not charging) the GetAll carries placeholders: PlugState
@@ -841,6 +845,14 @@ void VWeGolfBatteryControl::HandleAmbientStatus(const bap::Element& el) {
         // a real GetAll (wake while charging: 0f 11 + SOC 79 %); otherwise plug / charge wait for their
         // own status or heartbeat (+0.4 .. +13 s). ClimateState is still taken: it matched the heartbeats
         // at every wake, and HeaterAlreadyOff() needs it before the profile reply.
+        //
+        // The BCU also sends a GetAll on its own right after some state changes (climate run time over,
+        // charge target reached, ignition on). Its values are from before the change, but it takes
+        // ~0.7 s to send, interleaved with the new statuses on other groups, so it completes after them
+        // and would put the old state back until the next heartbeat (up to ~13 s). So a property whose own
+        // status or heartbeat completed after the GetAll's first frame keeps that status. A GetAll that
+        // started after the status is used: it can be newer (SOC and remaining time change without a
+        // ChargeState status).
         const uint8_t* val = nullptr;
         uint16_t vlen = 0;
         bap::egolf::ChargeState chs;
@@ -851,8 +863,15 @@ void VWeGolfBatteryControl::HandleAmbientStatus(const bap::Element& el) {
             ESP_LOGI(TAG, "GetAll: placeholder plug / charge values (SOC unknown) ignored");
         static const uint8_t kFuncs[] = {bap::egolf::FUNC_PLUG_STATE, bap::egolf::FUNC_CHARGE_STATE,
                                          bap::egolf::FUNC_CLIMATE_STATE};
+        static const char* const kNames[] = {"PlugState", "ChargeState", "ClimateState"};
         for (uint8_t f : kFuncs) {
             if (!real && f != bap::egolf::FUNC_CLIMATE_STATE) continue;
+            const uint8_t idx = (uint8_t)(f - bap::egolf::FUNC_PLUG_STATE);
+            if (m_status_heard[idx] && (int32_t)(m_status_ms[idx] - el.startMs) > 0) {
+                ESP_LOGI(TAG, "GetAll: %s older than its last status (GetAll started %u ms before it), ignored",
+                         kNames[idx], (unsigned)(m_status_ms[idx] - el.startMs));
+                continue;
+            }
             if (bap::egolf::findGetAllValue(el.body, el.bodyLen, f, &val, &vlen))
                 HandleStatusProperty(f, val, vlen, "getall");
         }
@@ -1162,6 +1181,7 @@ void VWeGolfBatteryControl::ClearStatus() {
     // a charge found aborted at the next wake (e.g. the supply failed overnight) still notifies.
     m_status_cleared = true;
     for (auto& s : m_status_seen) s.len = 0;  // log each property once at the next wake
+    for (auto& h : m_status_heard) h = false; // the next wake's GetAll is newer than anything before
     m_cs_state = 0xFF;                        // no climate notification for the first state at wake
     m_hs_state = 0xFF;
     m_cs_age = 0xFF;
