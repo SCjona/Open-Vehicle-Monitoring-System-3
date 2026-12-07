@@ -1,6 +1,6 @@
 # Battery Control Unit (BAP LSG 0x25): what the firmware accepts
 
-Static analysis of the firmware of the e-Golf on-board charger (part 5QE915682), which hosts the BAP
+Static analysis of the firmware of an VAG on-board charger (part 5QE915682, not e-Golf!), which hosts the BAP
 Battery Control function (LSG 0x25). It answers three questions for anyone writing an ASG (client) for
 this channel, as OVMS does:
 
